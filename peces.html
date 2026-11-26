@@ -1,0 +1,553 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Pez 2 - Pecera (Derecha)</title>
+  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      user-select: none;
+      -webkit-user-select: none;
+      touch-action: none;
+    }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: radial-gradient(circle at 80% 40%, #0e4d64, #072233 85%);
+      font-family: system-ui, -apple-system, sans-serif;
+      color: #e2e8f0;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+    #hud {
+      position: fixed;
+      top: 10px;
+      left: 10px;
+      right: 10px;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 12px;
+      background: rgba(7, 34, 51, 0.75);
+      backdrop-filter: blur(6px);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-radius: 12px;
+      font-size: 12px;
+      z-index: 10;
+    }
+    .status-group {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-weight: 600;
+    }
+    .dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: #f59e0b;
+      box-shadow: 0 0 8px #f59e0b;
+    }
+    .dot.connected {
+      background: #10b981;
+      box-shadow: 0 0 8px #10b981;
+    }
+    .metrics {
+      display: flex;
+      gap: 12px;
+      color: #cbd5e1;
+    }
+    .metrics span b {
+      color: #34d399;
+    }
+    #sensorBtn {
+      background: #0d9488;
+      color: #fff;
+      border: none;
+      border-radius: 8px;
+      padding: 5px 10px;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    #sensorBtn.active {
+      background: #059669;
+    }
+    .portal-edge {
+      position: fixed;
+      top: 0;
+      left: 0;
+      width: 4px;
+      height: 100%;
+      background: linear-gradient(to bottom, transparent, #34d399, transparent);
+      opacity: 0.35;
+      pointer-events: none;
+      transition: opacity 0.3s;
+    }
+    .portal-edge.active {
+      opacity: 0.9;
+      box-shadow: 4px 0 15px #34d399;
+    }
+  </style>
+</head>
+<body>
+  <div id="hud">
+    <div class="status-group">
+      <div id="statusDot" class="dot"></div>
+      <span id="statusText">Conectando...</span>
+    </div>
+    <div class="metrics">
+      <span>Comidos: <b id="eatenCount">0</b></span>
+      <span>Vel: <b id="speedInfo">Normal</b></span>
+      <span>Agua: <b id="waterState">Calma</b></span>
+    </div>
+    <button id="sensorBtn">Activar Sensor</button>
+  </div>
+  <div id="portalEdge" class="portal-edge"></div>
+  <canvas id="gameCanvas"></canvas>
+
+  <script>
+    const ROOM_ID = "circulo-sala-1";
+    const FISH_COLORS = [
+      { body: "#ff7b54", fin: "#ffb26b" },
+      { body: "#38bdf8", fin: "#bae6fd" },
+      { body: "#f472b6", fin: "#fbcfe8" },
+      { body: "#facc15", fin: "#fef08a" },
+      { body: "#a78bfa", fin: "#ddd6fe" },
+      { body: "#2dd4bf", fin: "#99f6e4" }
+    ];
+
+    const canvas = document.getElementById("gameCanvas");
+    const ctx = canvas.getContext("2d");
+    const statusDot = document.getElementById("statusDot");
+    const statusText = document.getElementById("statusText");
+    const eatenCountEl = document.getElementById("eatenCount");
+    const speedInfoEl = document.getElementById("speedInfo");
+    const waterStateEl = document.getElementById("waterState");
+    const portalEdge = document.getElementById("portalEdge");
+    const sensorBtn = document.getElementById("sensorBtn");
+
+    let width = (canvas.width = window.innerWidth);
+    let height = (canvas.height = window.innerHeight);
+
+    window.addEventListener("resize", () => {
+      width = canvas.width = window.innerWidth;
+      height = canvas.height = window.innerHeight;
+    });
+
+    // Estado P2P con reconexión automática cada 2 segundos
+    let peer = null;
+    let conn = null;
+    let isConnected = false;
+    let retryTimer = null;
+    let eatenCount = 0;
+
+    function updateConnectionUI(connected, text) {
+      isConnected = connected;
+      statusDot.className = "dot" + (connected ? " connected" : "");
+      statusText.textContent = text;
+      portalEdge.classList.toggle("active", connected);
+    }
+
+    function connectToRoom() {
+      if (isConnected) return;
+      if (conn) {
+        try { conn.close(); } catch (e) {}
+      }
+
+      updateConnectionUI(false, "Buscando sala...");
+      conn = peer.connect(ROOM_ID, { reliable: true });
+
+      conn.on("open", () => {
+        clearTimeout(retryTimer);
+        updateConnectionUI(true, "Conectado (Der)");
+      });
+
+      conn.on("data", (data) => {
+        if (data && data.type === "food") {
+          const spawnY = Math.max(20, Math.min(height - 20, data.ny * height));
+          foods.push({
+            x: 12,
+            y: spawnY,
+            vx: Math.max(1.5, Math.abs(data.vx || 3)),
+            vy: data.vy || (Math.random() - 0.5) * 2,
+            r: 8,
+            color: data.color || "#fbbf24",
+            graceTimer: 25 // Evita devolución inmediata al aparecer en el borde izquierdo
+          });
+        }
+      });
+
+      conn.on("close", () => {
+        updateConnectionUI(false, "Desconectado");
+        scheduleReconnect();
+      });
+
+      conn.on("error", () => {
+        updateConnectionUI(false, "Reintentando...");
+        scheduleReconnect();
+      });
+
+      // Si en 2 segundos no abre conexión, reintenta
+      clearTimeout(retryTimer);
+      retryTimer = setTimeout(() => {
+        if (!isConnected) {
+          connectToRoom();
+        }
+      }, 2000);
+    }
+
+    function scheduleReconnect() {
+      clearTimeout(retryTimer);
+      retryTimer = setTimeout(() => {
+        if (!isConnected) connectToRoom();
+      }, 2000);
+    }
+
+    function initPeer() {
+      peer = new Peer({ debug: 1 });
+      peer.on("open", () => {
+        connectToRoom();
+      });
+      peer.on("error", () => {
+        scheduleReconnect();
+      });
+    }
+
+    // Entidades: Comida y Cardumen de Peces
+    const foods = [];
+    const fishes = [];
+    const ripples = [];
+    let agitationTimer = 0;
+    let attractPoint = null;
+
+    for (let i = 0; i < 7; i++) {
+      const palette = FISH_COLORS[i % FISH_COLORS.length];
+      fishes.push({
+        x: width * 0.3 + Math.random() * (width * 0.6),
+        y: 80 + Math.random() * (height - 160),
+        vx: (Math.random() - 0.5) * 4,
+        vy: (Math.random() - 0.5) * 4,
+        size: 16 + Math.random() * 5,
+        maxSize: 36,
+        tailPhase: Math.random() * Math.PI * 2,
+        palette
+      });
+    }
+
+    function agitateWater(x = null, y = null) {
+      agitationTimer = 110; // ~1.8 segundos de agitación
+      waterStateEl.textContent = "¡Agitada!";
+      speedInfoEl.textContent = "Rápida";
+
+      if (x !== null && y !== null) {
+        attractPoint = { x, y, life: 90 };
+        ripples.push({ x, y, r: 8, alpha: 0.8 });
+      } else {
+        attractPoint = null;
+        ripples.push({
+          x: width * (0.3 + Math.random() * 0.4),
+          y: height * (0.3 + Math.random() * 0.4),
+          r: 12,
+          alpha: 0.8
+        });
+      }
+    }
+
+    canvas.addEventListener("pointerdown", (e) => {
+      const rect = canvas.getBoundingClientRect();
+      agitateWater(e.clientX - rect.left, e.clientY - rect.top);
+    });
+
+    // Sensor de movimiento
+    let lastShakeTime = 0;
+    function handleMotion(event) {
+      const acc = event.accelerationIncludingGravity || event.acceleration;
+      if (!acc) return;
+      const totalAcc = Math.hypot(acc.x || 0, acc.y || 0, acc.z || 0);
+      if (totalAcc > 15.5) {
+        const now = Date.now();
+        if (now - lastShakeTime > 300) {
+          lastShakeTime = now;
+          agitateWater();
+        }
+      }
+    }
+
+    async function enableSensors() {
+      if (
+        typeof DeviceMotionEvent !== "undefined" &&
+        typeof DeviceMotionEvent.requestPermission === "function"
+      ) {
+        try {
+          const res = await DeviceMotionEvent.requestPermission();
+          if (res === "granted") {
+            window.addEventListener("devicemotion", handleMotion);
+            sensorBtn.textContent = "Sensor Activo";
+            sensorBtn.classList.add("active");
+          }
+        } catch (err) {
+          sensorBtn.textContent = "Sin Permiso";
+        }
+      } else {
+        window.addEventListener("devicemotion", handleMotion);
+        sensorBtn.textContent = "Sensor Activo";
+        sensorBtn.classList.add("active");
+      }
+    }
+
+    sensorBtn.addEventListener("click", enableSensors);
+    if (
+      typeof DeviceMotionEvent !== "undefined" &&
+      typeof DeviceMotionEvent.requestPermission !== "function"
+    ) {
+      enableSensors();
+    }
+
+    function drawFish(fish, speed) {
+      const angle = Math.atan2(fish.vy, fish.vx);
+      fish.tailPhase += 0.16 + speed * 0.05;
+      const tailWag = Math.sin(fish.tailPhase) * (fish.size * 0.42);
+
+      ctx.save();
+      ctx.translate(fish.x, fish.y);
+      ctx.rotate(angle);
+
+      const s = fish.size;
+
+      // Cola ondulante
+      ctx.beginPath();
+      ctx.moveTo(-s * 0.7, 0);
+      ctx.quadraticCurveTo(-s * 1.2, tailWag * 0.6, -s * 1.55, tailWag);
+      ctx.lineTo(-s * 1.35, 0);
+      ctx.lineTo(-s * 1.55, -tailWag * 0.4 + tailWag * 0.6);
+      ctx.closePath();
+      ctx.fillStyle = fish.palette.fin;
+      ctx.fill();
+
+      // Aletas laterales
+      ctx.beginPath();
+      ctx.moveTo(0, s * 0.25);
+      ctx.lineTo(-s * 0.35, s * 0.65);
+      ctx.lineTo(-s * 0.45, s * 0.2);
+      ctx.closePath();
+      ctx.fillStyle = fish.palette.fin;
+      ctx.fill();
+
+      // Cuerpo hidrodinámico
+      ctx.beginPath();
+      ctx.ellipse(0, 0, s, s * 0.48, 0, 0, Math.PI * 2);
+      ctx.fillStyle = fish.palette.body;
+      ctx.fill();
+
+      // Ojo
+      ctx.beginPath();
+      ctx.arc(s * 0.52, -s * 0.14, s * 0.13, 0, Math.PI * 2);
+      ctx.fillStyle = "#ffffff";
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.arc(s * 0.56, -s * 0.14, s * 0.065, 0, Math.PI * 2);
+      ctx.fillStyle = "#0f172a";
+      ctx.fill();
+
+      ctx.restore();
+    }
+
+    function loop() {
+      ctx.clearRect(0, 0, width, height);
+
+      if (agitationTimer > 0) {
+        agitationTimer--;
+        if (agitationTimer === 0) {
+          waterStateEl.textContent = "Calma";
+          speedInfoEl.textContent = "Normal";
+          attractPoint = null;
+        }
+      }
+
+      // Ondas de agua al tocar/agitar
+      for (let i = ripples.length - 1; i >= 0; i--) {
+        const rp = ripples[i];
+        rp.r += 3.5;
+        rp.alpha -= 0.015;
+        if (rp.alpha <= 0) {
+          ripples.splice(i, 1);
+          continue;
+        }
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(rp.x, rp.y, rp.r, 0, Math.PI * 2);
+        ctx.strokeStyle = `rgba(125, 211, 252, ${rp.alpha})`;
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Actualizar y dibujar comida
+      for (let i = foods.length - 1; i >= 0; i--) {
+        const f = foods[i];
+        if (f.graceTimer > 0) f.graceTimer--;
+
+        // Ligera corriente de agua y desaceleración suave
+        f.vx *= 0.992;
+        f.vy *= 0.992;
+        f.x += f.vx;
+        f.y += f.vy;
+
+        // Rebote superior, inferior y derecho
+        if (f.y - f.r < 0) {
+          f.y = f.r;
+          f.vy = Math.abs(f.vy);
+        } else if (f.y + f.r > height) {
+          f.y = height - f.r;
+          f.vy = -Math.abs(f.vy);
+        }
+
+        if (f.x + f.r > width) {
+          f.x = width - f.r;
+          f.vx = -Math.abs(f.vx);
+        }
+
+        // Si sale por el borde izquierdo sin ser comida, devolver a pez1.html
+        if (f.x - f.r < 0 && f.graceTimer <= 0) {
+          if (isConnected && conn && conn.open) {
+            conn.send({
+              type: "return_food",
+              ny: f.y / height,
+              vx: f.vx,
+              vy: f.vy,
+              color: f.color
+            });
+            foods.splice(i, 1);
+            continue;
+          } else {
+            f.x = f.r;
+            f.vx = Math.abs(f.vx);
+          }
+        }
+
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(f.x, f.y, f.r, 0, Math.PI * 2);
+        ctx.fillStyle = f.color;
+        ctx.shadowColor = f.color;
+        ctx.shadowBlur = 10;
+        ctx.fill();
+        ctx.restore();
+      }
+
+      // Actualizar y dibujar peces
+      const speedMultiplier = agitationTimer > 0 ? 1.85 : 1.0;
+
+      fishes.forEach((fish) => {
+        let targetX = null;
+        let targetY = null;
+        let nearestFoodIndex = -1;
+        let minDist = Infinity;
+
+        // Buscar la comida más cercana
+        for (let i = 0; i < foods.length; i++) {
+          const d = Math.hypot(foods[i].x - fish.x, foods[i].y - fish.y);
+          if (d < minDist) {
+            minDist = d;
+            nearestFoodIndex = i;
+          }
+        }
+
+        if (nearestFoodIndex !== -1) {
+          targetX = foods[nearestFoodIndex].x;
+          targetY = foods[nearestFoodIndex].y;
+        } else if (attractPoint && attractPoint.life > 0) {
+          targetX = attractPoint.x;
+          targetY = attractPoint.y;
+        }
+
+        if (targetX !== null && targetY !== null) {
+          const dx = targetX - fish.x;
+          const dy = targetY - fish.y;
+          const dist = Math.hypot(dx, dy) || 1;
+          const desiredSpeed = (nearestFoodIndex !== -1 ? 4.4 : 3.6) * speedMultiplier;
+          const steerX = (dx / dist) * desiredSpeed;
+          const steerY = (dy / dist) * desiredSpeed;
+
+          fish.vx += (steerX - fish.vx) * 0.08;
+          fish.vy += (steerY - fish.vy) * 0.08;
+        } else {
+          // Nado libre orgánico
+          fish.vx += (Math.random() - 0.5) * 0.25 * speedMultiplier;
+          fish.vy += (Math.random() - 0.5) * 0.25 * speedMultiplier;
+        }
+
+        // Limitar velocidad del pez
+        const maxFishSpeed = 4.8 * speedMultiplier;
+        const minFishSpeed = 1.4 * speedMultiplier;
+        const spd = Math.hypot(fish.vx, fish.vy);
+        if (spd > maxFishSpeed) {
+          fish.vx = (fish.vx / spd) * maxFishSpeed;
+          fish.vy = (fish.vy / spd) * maxFishSpeed;
+        } else if (spd < minFishSpeed) {
+          const a = Math.atan2(fish.vy, fish.vx);
+          fish.vx = Math.cos(a) * minFishSpeed;
+          fish.vy = Math.sin(a) * minFishSpeed;
+        }
+
+        fish.x += fish.vx;
+        fish.y += fish.vy;
+
+        // Rebote en los 4 bordes de la pecera
+        const margin = fish.size;
+        if (fish.x < margin) {
+          fish.x = margin;
+          fish.vx = Math.abs(fish.vx);
+        } else if (fish.x > width - margin) {
+          fish.x = width - margin;
+          fish.vx = -Math.abs(fish.vx);
+        }
+        if (fish.y < margin) {
+          fish.y = margin;
+          fish.vy = Math.abs(fish.vy);
+        } else if (fish.y > height - margin) {
+          fish.y = height - margin;
+          fish.vy = -Math.abs(fish.vy);
+        }
+
+        // Comprobar si come alguna bolita
+        for (let i = foods.length - 1; i >= 0; i--) {
+          const f = foods[i];
+          if (Math.hypot(f.x - fish.x, f.y - fish.y) < fish.size * 0.85 + f.r) {
+            foods.splice(i, 1);
+            eatenCount++;
+            eatenCountEl.textContent = eatenCount;
+            if (fish.size < fish.maxSize) {
+              fish.size += 1.2;
+            }
+            break;
+          }
+        }
+
+        drawFish(fish, Math.hypot(fish.vx, fish.vy));
+      });
+
+      if (attractPoint && attractPoint.life > 0) {
+        attractPoint.life--;
+      }
+
+      requestAnimationFrame(loop);
+    }
+
+    initPeer();
+    loop();
+  </script>
+</body>
+</html>
