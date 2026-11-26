@@ -1,0 +1,509 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Pez 1 - Comida (Izquierda)</title>
+  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      user-select: none;
+      -webkit-user-select: none;
+      touch-action: none;
+    }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: radial-gradient(circle at 20% 30%, #16324f, #0b192c 80%);
+      font-family: system-ui, -apple-system, sans-serif;
+      color: #e2e8f0;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+    #hud {
+      position: fixed;
+      top: 10px;
+      left: 10px;
+      right: 10px;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 12px;
+      background: rgba(15, 23, 42, 0.72);
+      backdrop-filter: blur(6px);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      border-radius: 12px;
+      font-size: 12px;
+      pointer-events: auto;
+      z-index: 10;
+    }
+    .status-group {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-weight: 600;
+    }
+    .dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: #f59e0b;
+      box-shadow: 0 0 8px #f59e0b;
+    }
+    .dot.connected {
+      background: #10b981;
+      box-shadow: 0 0 8px #10b981;
+    }
+    .dot.error {
+      background: #ef4444;
+      box-shadow: 0 0 8px #ef4444;
+    }
+    .metrics {
+      display: flex;
+      gap: 12px;
+      color: #cbd5e1;
+    }
+    .metrics span b {
+      color: #38bdf8;
+    }
+    #sensorBtn {
+      background: #0284c7;
+      color: #fff;
+      border: none;
+      border-radius: 8px;
+      padding: 5px 10px;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    #sensorBtn.active {
+      background: #059669;
+    }
+    .portal-edge {
+      position: fixed;
+      top: 0;
+      right: 0;
+      width: 4px;
+      height: 100%;
+      background: linear-gradient(to bottom, transparent, #38bdf8, transparent);
+      opacity: 0.35;
+      pointer-events: none;
+      transition: opacity 0.3s;
+    }
+    .portal-edge.active {
+      opacity: 0.9;
+      box-shadow: -4px 0 15px #38bdf8;
+    }
+  </style>
+</head>
+<body>
+  <div id="hud">
+    <div class="status-group">
+      <div id="statusDot" class="dot"></div>
+      <span id="statusText">Iniciando sala...</span>
+    </div>
+    <div class="metrics">
+      <span>Enviadas: <b id="sentCount">0</b></span>
+      <span>Vel: <b id="speedInfo">0</b></span>
+      <span>Esquina: <b id="cornerInfo">No</b></span>
+    </div>
+    <button id="sensorBtn">Activar Sensor</button>
+  </div>
+  <div id="portalEdge" class="portal-edge"></div>
+  <canvas id="gameCanvas"></canvas>
+
+  <script>
+    const ROOM_ID = "circulo-sala-1";
+    const CORNER_RADIUS = 135;
+    const MIN_SPEED = 1.2;
+    const MAX_SPEED = 16.0;
+    const COLORS = ["#fbbf24", "#f87171", "#34d399", "#fb923c", "#a78bfa", "#f472b6"];
+
+    const canvas = document.getElementById("gameCanvas");
+    const ctx = canvas.getContext("2d");
+    const statusDot = document.getElementById("statusDot");
+    const statusText = document.getElementById("statusText");
+    const sentCountEl = document.getElementById("sentCount");
+    const speedInfoEl = document.getElementById("speedInfo");
+    const cornerInfoEl = document.getElementById("cornerInfo");
+    const portalEdge = document.getElementById("portalEdge");
+    const sensorBtn = document.getElementById("sensorBtn");
+
+    let width = (canvas.width = window.innerWidth);
+    let height = (canvas.height = window.innerHeight);
+
+    window.addEventListener("resize", () => {
+      width = canvas.width = window.innerWidth;
+      height = canvas.height = window.innerHeight;
+    });
+
+    // Estado P2P
+    let peer = null;
+    let conn = null;
+    let isConnected = false;
+    let sentCount = 0;
+
+    function updateConnectionUI(state, text) {
+      statusDot.className = "dot " + state;
+      statusText.textContent = text;
+      portalEdge.classList.toggle("active", state === "connected");
+    }
+
+    function initPeer() {
+      peer = new Peer(ROOM_ID, { debug: 1 });
+
+      peer.on("open", () => {
+        updateConnectionUI("", "Esperando peces...");
+      });
+
+      peer.on("connection", (connection) => {
+        if (conn && conn.open) {
+          connection.close();
+          return;
+        }
+        conn = connection;
+        setupConnectionHandlers();
+      });
+
+      peer.on("error", (err) => {
+        if (err.type === "unavailable-id") {
+          updateConnectionUI("error", "Sala ocupada (reintentando)");
+          setTimeout(() => {
+            peer.destroy();
+            initPeer();
+          }, 2500);
+        } else {
+          updateConnectionUI("error", "Error red");
+        }
+      });
+
+      peer.on("disconnected", () => {
+        isConnected = false;
+        updateConnectionUI("", "Reconectando...");
+        peer.reconnect();
+      });
+    }
+
+    function setupConnectionHandlers() {
+      conn.on("open", () => {
+        isConnected = true;
+        updateConnectionUI("connected", "Conectado (Izq)");
+      });
+
+      conn.on("data", (data) => {
+        if (data && data.type === "return_food") {
+          const spawnY = Math.max(20, Math.min(height - 20, data.ny * height));
+          const vx = -Math.max(MIN_SPEED, Math.abs(data.vx || 3.5));
+          const vy = data.vy || (Math.random() - 0.5) * 3;
+          foods.push(createFood(width - 14, spawnY, vx, vy, data.color));
+        }
+      });
+
+      conn.on("close", () => {
+        isConnected = false;
+        conn = null;
+        updateConnectionUI("", "Esperando peces...");
+      });
+    }
+
+    // Gestión de comida
+    const foods = [];
+
+    function createFood(x, y, vx, vy, color) {
+      return {
+        x,
+        y,
+        vx: vx ?? (Math.random() - 0.5) * 6,
+        vy: vy ?? (Math.random() - 0.5) * 6,
+        r: 7 + Math.random() * 3,
+        color: color || COLORS[Math.floor(Math.random() * COLORS.length)],
+        flash: 0
+      };
+    }
+
+    // Inicializar con 8 bolitas
+    for (let i = 0; i < 8; i++) {
+      foods.push(
+        createFood(
+          60 + Math.random() * (width - 120),
+          80 + Math.random() * (height - 160)
+        )
+      );
+    }
+
+    function clampSpeed(f) {
+      const spd = Math.hypot(f.vx, f.vy);
+      if (spd === 0) {
+        const a = Math.random() * Math.PI * 2;
+        f.vx = Math.cos(a) * MIN_SPEED;
+        f.vy = Math.sin(a) * MIN_SPEED;
+      } else if (spd < MIN_SPEED) {
+        const ratio = MIN_SPEED / spd;
+        f.vx *= ratio;
+        f.vy *= ratio;
+      } else if (spd > MAX_SPEED) {
+        const ratio = MAX_SPEED / spd;
+        f.vx *= ratio;
+        f.vy *= ratio;
+      }
+    }
+
+    function getNearCorner(x, y) {
+      const corners = [
+        { name: "Sup-Izq", x: 0, y: 0 },
+        { name: "Sup-Der", x: width, y: 0 },
+        { name: "Inf-Izq", x: 0, y: height },
+        { name: "Inf-Der", x: width, y: height }
+      ];
+      for (const c of corners) {
+        if (Math.hypot(x - c.x, y - c.y) <= CORNER_RADIUS) {
+          return c;
+        }
+      }
+      return null;
+    }
+
+    function applyImpulse(sourceX = null, sourceY = null, intensity = 1) {
+      let cornerBoosted = false;
+
+      foods.forEach((f) => {
+        const nearCorner = getNearCorner(f.x, f.y);
+        let boost = 1.25 * intensity;
+
+        // Si está dentro del radio de 135px de una esquina, acelera con más fuerza y destella
+        if (nearCorner) {
+          const nearTouch =
+            sourceX === null ||
+            Math.hypot(sourceX - nearCorner.x, sourceY - nearCorner.y) <= CORNER_RADIUS * 1.4;
+          if (nearTouch) {
+            boost = 2.4 * intensity;
+            f.flash = 1.0;
+            cornerBoosted = true;
+          }
+        }
+
+        if (sourceX !== null && sourceY !== null) {
+          const dx = f.x - sourceX;
+          const dy = f.y - sourceY;
+          const dist = Math.hypot(dx, dy) || 1;
+          if (dist < 220) {
+            const force = ((220 - dist) / 220) * 6 * boost;
+            f.vx += (dx / dist) * force;
+            f.vy += (dy / dist) * force;
+          }
+        } else {
+          // Impulso por movimiento/sacudida del celular
+          const angle = Math.atan2(f.vy, f.vx) + (Math.random() - 0.5) * 0.5;
+          const currentSpd = Math.hypot(f.vx, f.vy);
+          const newSpd = Math.max(MIN_SPEED * 1.5, currentSpd * boost);
+          f.vx = Math.cos(angle) * newSpd;
+          f.vy = Math.sin(angle) * newSpd;
+        }
+        clampSpeed(f);
+      });
+
+      if (cornerBoosted) {
+        cornerInfoEl.textContent = "¡Turbo!";
+        setTimeout(() => {
+          cornerInfoEl.textContent = "Activa";
+        }, 700);
+      }
+    }
+
+    // Interacción táctil: crea bolita o impulsa existentes
+    canvas.addEventListener("pointerdown", (e) => {
+      const rect = canvas.getBoundingClientRect();
+      const tx = e.clientX - rect.left;
+      const ty = e.clientY - rect.top;
+
+      // Si toca cerca de una bolita existente, la impulsa; si toca espacio vacío, suelta comida
+      let hitExisting = false;
+      for (const f of foods) {
+        if (Math.hypot(f.x - tx, f.y - ty) < 65) {
+          hitExisting = true;
+          break;
+        }
+      }
+
+      if (!hitExisting && foods.length < 35) {
+        const f = createFood(tx, ty, (Math.random() - 0.3) * 6, (Math.random() - 0.5) * 6);
+        if (getNearCorner(tx, ty)) f.flash = 1.0;
+        foods.push(f);
+      }
+      applyImpulse(tx, ty, 1.1);
+    });
+
+    // Sensores de movimiento (devicemotion)
+    let lastShakeTime = 0;
+    function handleMotion(event) {
+      const acc = event.accelerationIncludingGravity || event.acceleration;
+      if (!acc) return;
+      const totalAcc = Math.hypot(acc.x || 0, acc.y || 0, acc.z || 0);
+      // Umbral de sacudida/giro brusco
+      if (totalAcc > 16) {
+        const now = Date.now();
+        if (now - lastShakeTime > 260) {
+          lastShakeTime = now;
+          const intensity = Math.min(2.2, totalAcc / 15);
+          applyImpulse(null, null, intensity);
+        }
+      }
+    }
+
+    async function enableSensors() {
+      if (
+        typeof DeviceMotionEvent !== "undefined" &&
+        typeof DeviceMotionEvent.requestPermission === "function"
+      ) {
+        try {
+          const res = await DeviceMotionEvent.requestPermission();
+          if (res === "granted") {
+            window.addEventListener("devicemotion", handleMotion);
+            sensorBtn.textContent = "Sensor Activo";
+            sensorBtn.classList.add("active");
+          }
+        } catch (err) {
+          sensorBtn.textContent = "Sin Permiso";
+        }
+      } else {
+        window.addEventListener("devicemotion", handleMotion);
+        sensorBtn.textContent = "Sensor Activo";
+        sensorBtn.classList.add("active");
+      }
+    }
+
+    sensorBtn.addEventListener("click", enableSensors);
+    // Intentar activar automáticamente en Android/navegadores sin bloqueo
+    if (
+      typeof DeviceMotionEvent !== "undefined" &&
+      typeof DeviceMotionEvent.requestPermission !== "function"
+    ) {
+      enableSensors();
+    }
+
+    // Bucle principal de animación y física
+    function loop() {
+      ctx.clearRect(0, 0, width, height);
+
+      // Dibujar zonas de esquina sutiles (radio 135px)
+      const cornerCoords = [
+        [0, 0],
+        [width, 0],
+        [0, height],
+        [width, height]
+      ];
+      ctx.save();
+      cornerCoords.forEach(([cx, cy]) => {
+        const grad = ctx.createRadialGradient(cx, cy, 10, cx, cy, CORNER_RADIUS);
+        grad.addColorStop(0, "rgba(56, 189, 248, 0.14)");
+        grad.addColorStop(1, "rgba(56, 189, 248, 0)");
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(cx, cy, CORNER_RADIUS, 0, Math.PI * 2);
+        ctx.fill();
+      });
+      ctx.restore();
+
+      let maxSpd = 0;
+      let anyInCorner = false;
+
+      for (let i = foods.length - 1; i >= 0; i--) {
+        const f = foods[i];
+
+        // Fricción ligera para mantener movimiento fluido sin detenerse del todo
+        f.vx *= 0.996;
+        f.vy *= 0.996;
+        clampSpeed(f);
+
+        f.x += f.vx;
+        f.y += f.vy;
+
+        if (f.flash > 0) {
+          f.flash = Math.max(0, f.flash - 0.04);
+        }
+
+        // Rebote superior e inferior
+        if (f.y - f.r < 0) {
+          f.y = f.r;
+          f.vy = Math.abs(f.vy);
+        } else if (f.y + f.r > height) {
+          f.y = height - f.r;
+          f.vy = -Math.abs(f.vy);
+        }
+
+        // Rebote izquierdo
+        if (f.x - f.r < 0) {
+          f.x = f.r;
+          f.vx = Math.abs(f.vx);
+        }
+
+        // Borde derecho: enviar por PeerJS si está conectado, o rebotar si no
+        if (f.x + f.r > width) {
+          if (isConnected && conn && conn.open && f.vx > 0) {
+            conn.send({
+              type: "food",
+              ny: f.y / height,
+              vx: Math.abs(f.vx),
+              vy: f.vy,
+              color: f.color
+            });
+            sentCount++;
+            sentCountEl.textContent = sentCount;
+            foods.splice(i, 1);
+            continue;
+          } else {
+            f.x = width - f.r;
+            f.vx = -Math.abs(f.vx);
+          }
+        }
+
+        const spd = Math.hypot(f.vx, f.vy);
+        if (spd > maxSpd) maxSpd = spd;
+        if (getNearCorner(f.x, f.y)) anyInCorner = true;
+
+        // Dibujar destello si aceleró en esquina
+        if (f.flash > 0) {
+          ctx.save();
+          ctx.beginPath();
+          ctx.arc(f.x, f.y, f.r + 18 * f.flash, 0, Math.PI * 2);
+          ctx.fillStyle = `rgba(255, 255, 255, ${f.flash * 0.55})`;
+          ctx.fill();
+          ctx.restore();
+        }
+
+        // Dibujar bolita de comida
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(f.x, f.y, f.r, 0, Math.PI * 2);
+        ctx.fillStyle = f.color;
+        ctx.shadowColor = f.color;
+        ctx.shadowBlur = 10;
+        ctx.fill();
+        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = "rgba(255,255,255,0.6)";
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      speedInfoEl.textContent = maxSpd.toFixed(1);
+      if (cornerInfoEl.textContent !== "¡Turbo!") {
+        cornerInfoEl.textContent = anyInCorner ? "Sí" : "No";
+      }
+
+      requestAnimationFrame(loop);
+    }
+
+    initPeer();
+    loop();
+  </script>
+</body>
+</html>
